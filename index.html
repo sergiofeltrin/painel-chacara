@@ -1,0 +1,245 @@
+<!DOCTYPE html>
+<html lang="pt-br">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <title>Painel de Irrigação - Chácara</title>
+  <!-- Biblioteca Paho MQTT para WebSockets -->
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/paho-mqtt/1.0.1/mqttws31.min.js"></script>
+  <style>
+    :root {
+      --bg: #0b1120;
+      --card-bg: #1e293b;
+      --card-border: #334155;
+      --primary: #0284c7;
+      --primary-hover: #0369a1;
+      --accent-green: #22c55e;
+      --accent-red: #ef4444;
+      --accent-blue: #38bdf8;
+      --text: #f8fafc;
+      --text-muted: #94a3b8;
+    }
+
+    * { box-sizing: border-box; margin: 0; padding: 0; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; }
+    body { background-color: var(--bg); color: var(--text); padding: 16px; min-height: 100vh; display: flex; flex-direction: column; align-items: center; }
+    .container { width: 100%; max-width: 480px; display: flex; flex-direction: column; gap: 14px; }
+    
+    header { display: flex; justify-content: space-between; align-items: center; padding: 6px 0; }
+    header h1 { font-size: 1.25rem; font-weight: 700; color: var(--accent-blue); display: flex; align-items: center; gap: 8px; }
+    .badge { font-size: 0.75rem; padding: 4px 10px; border-radius: 9999px; font-weight: 600; text-transform: uppercase; }
+    .badge-connected { background: rgba(34, 197, 94, 0.2); color: var(--accent-green); border: 1px solid var(--accent-green); }
+    .badge-disconnected { background: rgba(239, 68, 68, 0.2); color: var(--accent-red); border: 1px solid var(--accent-red); }
+
+    .card { background: var(--card-bg); border: 1px solid var(--card-border); border-radius: 16px; padding: 16px; box-shadow: 0 4px 12px rgba(0,0,0,0.25); }
+    .card-title { font-size: 0.85rem; color: var(--text-muted); font-weight: 600; text-transform: uppercase; margin-bottom: 10px; letter-spacing: 0.5px; }
+
+    /* Caixa d'Água */
+    .tank-wrapper { display: flex; align-items: center; gap: 16px; }
+    .tank-bar-container { flex: 1; height: 28px; background: #0f172a; border-radius: 8px; border: 1px solid var(--card-border); overflow: hidden; position: relative; }
+    .tank-bar-fill { height: 100%; width: 0%; background: linear-gradient(90deg, #0284c7, #38bdf8); transition: width 0.6s ease; }
+    .tank-val { font-size: 1.6rem; font-weight: 800; min-width: 65px; text-align: right; color: var(--accent-blue); }
+
+    /* Status Atuadores */
+    .actuators-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+    .actuator-box { background: #0f172a; border-radius: 12px; padding: 12px; border: 1px solid var(--card-border); display: flex; flex-direction: column; gap: 4px; }
+    .actuator-label { font-size: 0.75rem; color: var(--text-muted); font-weight: 600; }
+    .actuator-status { font-size: 1rem; font-weight: 700; display: flex; align-items: center; justify-content: space-between; }
+    .timer-text { font-size: 0.8rem; font-family: monospace; color: var(--accent-blue); }
+
+    /* Sensores */
+    .sensors-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; }
+    .sensor-item { background: #0f172a; border-radius: 10px; padding: 10px 8px; text-align: center; border: 1px solid var(--card-border); }
+    .sensor-val { font-size: 1.1rem; font-weight: 700; margin-top: 4px; }
+
+    /* Botões */
+    .btn-group { display: flex; flex-direction: column; gap: 10px; margin-top: 4px; }
+    button { width: 100%; padding: 14px; border-radius: 12px; border: none; font-size: 0.95rem; font-weight: 700; cursor: pointer; transition: all 0.2s ease; display: flex; justify-content: center; align-items: center; gap: 8px; }
+    .btn-primary { background: var(--primary); color: white; }
+    .btn-primary:active { background: var(--primary-hover); transform: scale(0.98); }
+    .btn-secondary { background: #334155; color: var(--text); }
+    .btn-secondary:active { background: #475569; transform: scale(0.98); }
+
+    /* Configuração Credenciais */
+    .config-box { font-size: 0.8rem; color: var(--text-muted); display: flex; flex-direction: column; gap: 8px; }
+    .config-inputs { display: flex; gap: 8px; }
+    .config-inputs input { background: #0f172a; border: 1px solid var(--card-border); color: white; padding: 8px; border-radius: 6px; width: 50%; font-size: 0.8rem; }
+    .config-inputs button { width: auto; padding: 8px 14px; font-size: 0.8rem; }
+  </style>
+</head>
+<body>
+
+  <div class="container">
+    <header>
+      <h1>🌱 Chácara IoT</h1>
+      <span id="connBadge" class="badge badge-disconnected">Desconectado</span>
+    </header>
+
+    <!-- Caixa d'Água -->
+    <div class="card">
+      <div class="card-title">Nível da Caixa (1000L)</div>
+      <div class="tank-wrapper">
+        <div class="tank-bar-container">
+          <div id="tankFill" class="tank-bar-fill"></div>
+        </div>
+        <div id="tankPct" class="tank-val">--%</div>
+      </div>
+    </div>
+
+    <!-- Status dos Atuadores -->
+    <div class="card">
+      <div class="card-title">Atuadores & Temporizadores</div>
+      <div class="actuators-grid">
+        <div class="actuator-box">
+          <span class="actuator-label">VÁLVULA 3/4"</span>
+          <div class="actuator-status">
+            <span id="valveStatus">--</span>
+            <span id="valveTimer" class="timer-text"></span>
+          </div>
+        </div>
+        <div class="actuator-box">
+          <span class="actuator-label">BOMBA 220V</span>
+          <div class="actuator-status">
+            <span id="pumpStatus">--</span>
+            <span id="pumpTimer" class="timer-text"></span>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- Leituras Ambientais -->
+    <div class="card">
+      <div class="card-title">Sensores de Campo</div>
+      <div class="sensors-grid">
+        <div class="sensor-item">
+          <div class="actuator-label">SOLO</div>
+          <div id="soilVal" class="sensor-val">--%</div>
+        </div>
+        <div class="sensor-item">
+          <div class="actuator-label">TEMP</div>
+          <div id="tempVal" class="sensor-val">--°C</div>
+        </div>
+        <div class="sensor-item">
+          <div class="actuator-label">UMID AR</div>
+          <div id="humVal" class="sensor-val">--%</div>
+        </div>
+      </div>
+    </div>
+
+    <!-- Painel de Controle -->
+    <div class="card">
+      <div class="card-title">Comandos Globais</div>
+      <div class="btn-group">
+        <button class="btn-primary" onclick="sendCommand('IRRIGAR_3MIN')">🚿 Irrigar Manual (3 Minutos)</button>
+        <button class="btn-secondary" onclick="sendCommand('MODO_AUTO')">🔄 Forçar Modo Automático</button>
+      </div>
+    </div>
+
+    <!-- Configuração do HiveMQ -->
+    <div class="card config-box">
+      <span>Credenciais do HiveMQ (Acesso Management):</span>
+      <div class="config-inputs">
+        <input type="text" id="mqttUser" placeholder="Usuário" />
+        <input type="password" id="mqttPass" placeholder="Senha" />
+        <button class="btn-primary" onclick="connectMQTT()">Conectar</button>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    const MQTT_HOST = "23681681f225436eacacafec5b599112.s1.eu.hivemq.cloud";
+    const MQTT_PORT = 8884; // WebSocket TLS
+    let client = null;
+
+    function connectMQTT() {
+      const user = document.getElementById("mqttUser").value.trim();
+      const pass = document.getElementById("mqttPass").value.trim();
+
+      if (!user || !pass) {
+        alert("Insira o usuário e a senha criados no HiveMQ!");
+        return;
+      }
+
+      localStorage.setItem("hivemq_user", user);
+      localStorage.setItem("hivemq_pass", pass);
+
+      const clientId = "WebApp_" + Math.random().toString(16).substr(2, 8);
+      client = new Paho.MQTT.Client(MQTT_HOST, MQTT_PORT, clientId);
+
+      client.onConnectionLost = onConnectionLost;
+      client.onMessageArrived = onMessageArrived;
+
+      client.connect({
+        useSSL: true,
+        userName: user,
+        password: pass,
+        onSuccess: onConnect,
+        onFailure: () => {
+          document.getElementById("connBadge").className = "badge badge-disconnected";
+          document.getElementById("connBadge").innerText = "Falha Auth";
+        }
+      });
+    }
+
+    function onConnect() {
+      document.getElementById("connBadge").className = "badge badge-connected";
+      document.getElementById("connBadge").innerText = "Online";
+      client.subscribe("chacara/telemetria");
+    }
+
+    function onConnectionLost(response) {
+      document.getElementById("connBadge").className = "badge badge-disconnected";
+      document.getElementById("connBadge").innerText = "Desconectado";
+    }
+
+    function onMessageArrived(message) {
+      try {
+        const d = JSON.parse(message.payloadString);
+
+        // Nível Caixa
+        document.getElementById("tankPct").innerText = Math.round(d.nivel) + "%";
+        document.getElementById("tankFill").style.width = Math.min(Math.max(d.nivel, 0), 100) + "%";
+
+        // Válvula
+        const vEl = document.getElementById("valveStatus");
+        vEl.innerText = d.valvula ? "ABERTA" : "FECHADA";
+        vEl.style.color = d.valvula ? "var(--accent-green)" : "var(--text-muted)";
+        document.getElementById("valveTimer").innerText = d.valvula ? d.valvula_t : "";
+
+        // Bomba
+        const pEl = document.getElementById("pumpStatus");
+        pEl.innerText = d.bomba ? "LIGADA" : "DESLIGADA";
+        pEl.style.color = d.bomba ? "var(--accent-red)" : "var(--text-muted)";
+        document.getElementById("pumpTimer").innerText = d.bomba ? d.bomba_t : "";
+
+        // Sensores
+        document.getElementById("soilVal").innerText = Math.round(d.solo) + "%";
+        document.getElementById("tempVal").innerText = d.temp.toFixed(1) + "°C";
+        document.getElementById("humVal").innerText = Math.round(d.umid) + "%";
+      } catch (e) {
+        console.error("Erro parsing JSON:", e);
+      }
+    }
+
+    function sendCommand(cmd) {
+      if (!client || !client.isConnected()) {
+        alert("Conecte-se ao broker MQTT primeiro!");
+        return;
+      }
+      const message = new Paho.MQTT.Message(cmd);
+      message.destinationName = "chacara/comando";
+      client.send(message);
+    }
+
+    // Auto-carregar credenciais salvas
+    window.onload = () => {
+      const u = localStorage.getItem("hivemq_user");
+      const p = localStorage.getItem("hivemq_pass");
+      if (u && p) {
+        document.getElementById("mqttUser").value = u;
+        document.getElementById("mqttPass").value = p;
+        connectMQTT();
+      }
+    };
+  </script>
+</body>
+</html>
